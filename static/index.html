@@ -8,10 +8,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#030712">
 
-  <!-- Three.js, Globe.gl & Satellite.js -->
-  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-  <script src="https://unpkg.com/globe.gl@2.32.2/dist/globe.gl.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/satellite.js/5.0.0/satellite.min.js"></script>
+  <!-- Three.js, Globe.gl & Satellite.js are loaded by the asset-aware
+       loader at the end of <body>, so the loading overlay below can paint
+       first and its percentage can include the libraries themselves. -->
 
   <style>
     :root {
@@ -45,22 +44,48 @@
       position: absolute; top: 0; left: 0; right: 0; z-index: 1000;
       background: rgba(3, 7, 18, 0.88); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
       border-bottom: 1px solid var(--card-border);
-      padding: calc(var(--safe-top) + 8px) 14px 10px;
+      /* Top padding matches the Service Launcher viewer overlay
+         (Awake pill + X sit at safe-area + 10px, 52px tall), so the
+         title row below lines up with them. */
+      padding: calc(var(--safe-top) + 10px) 14px 10px;
       display: flex; flex-direction: column; gap: 8px;
       box-shadow: 0 4px 20px rgba(0,0,0,0.7);
     }
 
-    .top-row { display: flex; align-items: center; justify-content: space-between; }
+    /* Same 52px row height as the launcher Awake pill / X, title
+       vertically centered in it (plain text, not pill-shaped). */
+    .top-row { display: flex; align-items: center; justify-content: space-between; min-height: 52px; }
     /* Reserve room for the Service Launcher Awake + close overlay (top-right)
-       so the brand/badge never hide underneath it. */
+       so the title never hides underneath it. */
     @media (max-width: 760px) {
       #top-bar { padding-right: 210px; }
       .brand-title { flex-wrap: wrap; row-gap: 4px; }
     }
-    .brand-title { font-size: 1.15rem; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 6px; }
-    .brand-badge {
-      background: rgba(56, 189, 248, 0.18); color: var(--accent); border: 1px solid var(--accent);
-      border-radius: 4px; font-size: 0.65rem; font-weight: 800; padding: 2px 6px;
+    .brand-title { font-size: 1.15rem; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 6px; line-height: 1.2; }
+
+    /* ASSET-AWARE LOADING OVERLAY: stays up until the globe textures,
+       satellite data, and first satellite sprites are actually ready.
+       (The Service Launcher iframe overlay clears on document load,
+       which is long before these assets arrive, so SatTrack reports
+       its own real progress here.) */
+    #loading-overlay {
+      position: fixed; inset: 0; z-index: 900;
+      background: var(--bg); color: var(--text);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; text-align: center; padding: 24px;
+      transition: opacity 0.35s ease;
+    }
+    #loading-overlay.done { opacity: 0; pointer-events: none; }
+    .loading-icon { font-size: 52px; line-height: 1; }
+    .loading-name { font-size: 20px; font-weight: 700; }
+    #loading-pct { font-size: 44px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .loading-track { width: min(320px, 80vw); height: 10px; border-radius: 999px; background: rgba(148, 163, 184, 0.35); overflow: hidden; }
+    #loading-bar { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width 0.15s linear; }
+    #loading-stage { color: var(--text-muted); font-size: 14px; min-height: 20px; max-width: 340px; }
+    #loading-retry {
+      display: none; border: none; border-radius: 999px; cursor: pointer;
+      background: var(--accent); color: #030712; font-size: 15px; font-weight: 800;
+      padding: 12px 22px; min-height: 52px;
     }
 
 
@@ -181,11 +206,20 @@
     <div class="top-row">
       <div class="brand-title">
         <span>🛰️ SatTrack 3D</span>
-        <span class="brand-badge">LIVE ORBITS</span>
       </div>
     </div>
 
   </header>
+
+  <!-- ASSET-AWARE LOADING OVERLAY (clears only at a real 100%) -->
+  <div id="loading-overlay" role="status" aria-label="SatTrack 3D loading">
+    <div class="loading-icon">🛰️</div>
+    <div class="loading-name">Loading SatTrack 3D…</div>
+    <div id="loading-pct">0%</div>
+    <div class="loading-track"><div id="loading-bar"></div></div>
+    <div id="loading-stage">Starting…</div>
+    <button id="loading-retry" type="button">↻ Try again</button>
+  </div>
 
   <!-- 3D GLOBE -->
   <div id="globe-container"></div>
@@ -264,16 +298,131 @@
     let rawSatellites = [];
     let processedSatellites = [];
     let activeSat = null;
+    let orbitArrowGroup = null;
     let isAutoRotating = true;
+
+    // ---- Asset-aware loading progress ---------------------------------
+    // Weighted real tasks. The star background ("wallpaper") is only a
+    // small slice: the overlay cannot clear until the Earth texture,
+    // terrain bump, satellite data, and the first placed sprites are
+    // all in. Textures/data report actual bytes via fetch streams;
+    // libraries report each script as it finishes executing.
+    const ASSETS = {
+      earth: 'https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg',
+      bump: 'https://unpkg.com/three-globe/example/img/earth-topology.png',
+      sky: 'https://unpkg.com/three-globe/example/img/night-sky.png'
+    };
+    const loadTasks = {
+      libraries: { weight: 20, fraction: 0 },
+      earth:     { weight: 30, fraction: 0 },
+      bump:      { weight: 10, fraction: 0 },
+      sky:       { weight: 10, fraction: 0 },
+      satellites:{ weight: 20, fraction: 0 },
+      render:    { weight: 10, fraction: 0 }
+    };
+    let loadStage = 'Starting…';
+    function setLoadProgress(task, fraction, stage) {
+      const t = loadTasks[task];
+      if (t) t.fraction = Math.max(t.fraction, Math.min(1, fraction));
+      if (stage) loadStage = stage;
+      const pct = Math.floor(Object.values(loadTasks)
+        .reduce((sum, x) => sum + x.weight * x.fraction, 0));
+      const pctEl = document.getElementById('loading-pct');
+      const barEl = document.getElementById('loading-bar');
+      const stageEl = document.getElementById('loading-stage');
+      if (pctEl) pctEl.textContent = pct + '%';
+      if (barEl) barEl.style.width = pct + '%';
+      if (stageEl) stageEl.textContent = loadStage;
+      return pct;
+    }
+    function finishLoading() {
+      setLoadProgress('render', 1, 'Ready');
+      const overlay = document.getElementById('loading-overlay');
+      if (!overlay) return;
+      overlay.classList.add('done');
+      setTimeout(() => overlay.remove(), 450);
+    }
+    function failLoading(message) {
+      const stageEl = document.getElementById('loading-stage');
+      const retry = document.getElementById('loading-retry');
+      if (stageEl) stageEl.textContent = message;
+      if (retry) {
+        retry.style.display = 'block';
+        retry.onclick = () => window.location.reload();
+      }
+    }
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const el = document.createElement('script');
+        el.src = src;
+        el.onload = () => resolve();
+        el.onerror = () => reject(new Error('Failed to load ' + src));
+        document.head.appendChild(el);
+      });
+    }
+    async function loadLibraries() {
+      // three + satellite.js in parallel; globe.gl needs THREE first.
+      let done = 0;
+      const step = (label) => setLoadProgress('libraries', ++done / 3, label);
+      await Promise.all([
+        loadScript('https://unpkg.com/three@0.160.0/build/three.min.js')
+          .then(() => step('Loaded 3D engine…')),
+        loadScript('https://cdnjs.cloudflare.com/ajax/libs/satellite.js/5.0.0/satellite.min.js')
+          .then(() => step('Loaded orbit propagator…'))
+      ]);
+      await loadScript('https://unpkg.com/globe.gl@2.32.2/dist/globe.gl.min.js');
+      step('Loaded globe renderer…');
+    }
+    // Fetch with real byte progress. Returns a Blob; on any failure the
+    // caller falls back to handing globe.gl the plain URL (its own
+    // loader + onGlobeReady still gate the overlay then).
+    async function fetchAssetBlob(task, url, label, expectedBytes) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(url + ' HTTP ' + res.status);
+      const total = Number(res.headers.get('content-length')) || expectedBytes || 0;
+      if (!res.body || !res.body.getReader) {
+        const blob = await res.blob();
+        setLoadProgress(task, 1, label);
+        return blob;
+      }
+      const reader = res.body.getReader();
+      const chunks = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.length;
+        // Cap at 99% of the slice until the body is fully in.
+        const frac = total ? Math.min(0.99, received / total) : 0.5;
+        setLoadProgress(task, frac, label);
+      }
+      setLoadProgress(task, 1, label);
+      return new Blob(chunks, { type: res.headers.get('content-type') || '' });
+    }
+    async function textureUrl(task, url, label, expectedBytes) {
+      try {
+        const blob = await fetchAssetBlob(task, url, label, expectedBytes);
+        return URL.createObjectURL(blob);
+      } catch (err) {
+        console.warn('Texture prefetch failed, using direct URL:', url, err);
+        setLoadProgress(task, 1, label);
+        return url;
+      }
+    }
 
 
     // Screen-awake is handled by the Service Launcher master toggle.
 
-    // Orbit Path Calculation
-    function calculateOrbitPath(satrec, durationMins = 95, stepMins = 2) {
+    // Orbit Path Calculation: the satellite's current orbit only —
+    // one full period starting now, as a single closed ring. No past
+    // segment and no separate future segment overlapping it.
+    function calculateOrbitPath(satrec, stepMins = 2) {
       const now = new Date();
       const coords = [];
-      for (let m = -20; m <= durationMins; m += stepMins) {
+      // satrec.no is mean motion in rad/min; period = 2π / no minutes.
+      const periodMins = satrec.no > 0 ? (2 * Math.PI / satrec.no) : 95;
+      for (let m = 0; m <= periodMins; m += stepMins) {
         const t = new Date(now.getTime() + m * 60000);
         const posAndVel = satellite.propagate(satrec, t);
         if (posAndVel.position) {
@@ -361,19 +510,27 @@
       const material = new THREE.SpriteMaterial({ map: texture, depthWrite: false });
       const sprite = new THREE.Sprite(material);
       
-      // 3X LARGER SATELLITES FOR EASY TOUCH & INSTANT VISIBILITY
-      const scale = isStation ? 14.0 : 9.5;
+      // Fat-finger sized (v1.2.0, up from 14.0 / 9.5): the sprite scale
+      // is both the visual size and the raycast tap target, so growing
+      // it grows what a thumb can actually hit (~2.3x the tap area).
+      const scale = isStation ? 21.0 : 14.5;
       sprite.scale.set(scale, scale, 1);
       return sprite;
     }
 
-    // Initialize 3D Globe
-    function initGlobe() {
+    // Initialize 3D Globe with already-downloaded texture blob URLs
+    // (direct URLs only as a prefetch-failure fallback). Returns a
+    // promise that resolves when globe.gl reports the globe ready,
+    // with a timeout so a missed callback can never wedge the overlay.
+    function initGlobe(textures) {
       const container = document.getElementById('globe-container');
+      let globeReadyResolve;
+      const globeReady = new Promise(r => { globeReadyResolve = r; });
       globe = Globe()(container)
-        .globeImageUrl('//unpkg.com/three-globe/example/img/earth-blue-marble.jpg')
-        .bumpImageUrl('//unpkg.com/three-globe/example/img/earth-topology.png')
-        .backgroundImageUrl('//unpkg.com/three-globe/example/img/night-sky.png')
+        .globeImageUrl(textures.earth)
+        .bumpImageUrl(textures.bump)
+        .backgroundImageUrl(textures.sky)
+        .onGlobeReady(() => globeReadyResolve())
         .atmosphereColor('#38bdf8')
         .atmosphereAltitude(0.22)
         .showAtmosphere(true)
@@ -393,10 +550,9 @@
         .pathPointLng('lng')
         .pathPointAlt('alt')
         .pathColor(d => d.color)
-        .pathDashLength(0.04)
-        .pathDashGap(0.015)
-        .pathDashAnimateTime(6000)
-        .pathStroke(1.8);
+        // Solid line: no dash length/gap/animation, so no segment of
+        // the orbit ever disappears or appears duplicated.
+        .pathStroke(2.2);
 
       // Camera view centered on North America initially
       globe.pointOfView({ lat: 42.88, lng: -85.83, altitude: 2.2 }, 1000);
@@ -418,6 +574,10 @@
         globe.width(window.innerWidth);
         globe.height(window.innerHeight);
       });
+      return Promise.race([
+        globeReady,
+        new Promise(r => setTimeout(r, 10000))
+      ]);
     }
 
     // Auto-Rotate Button Toggle
@@ -439,19 +599,17 @@
       updateRotateUI();
     });
 
-    // Fetch and Propagate Satellites
-    async function loadSatellites() {
-      try {
-        const res = await fetch('/api/satellites');
-        const data = await res.json();
-        rawSatellites = data.satellites || [];
-        document.getElementById('roster-btn-label').innerText = `ROSTER (${rawSatellites.length})`;
-
-        updateSatellitePositions();
-        renderRosterList();
-      } catch (err) {
-        console.error('Failed to load satellites:', err);
-      }
+    // Fetch satellite TLE data with byte progress (the API sends no
+    // Content-Length, so progress is measured against the typical
+    // payload size and only completes once the JSON is parsed).
+    async function fetchSatelliteData() {
+      const blob = await fetchAssetBlob(
+        'satellites', '/api/satellites', 'Loading satellite data…', 40000);
+      const data = JSON.parse(await blob.text());
+      rawSatellites = data.satellites || [];
+      if (!rawSatellites.length) throw new Error('No satellites returned');
+      document.getElementById('roster-btn-label').innerText = `ROSTER (${rawSatellites.length})`;
+      return rawSatellites.length;
     }
 
     function updateSatellitePositions() {
@@ -531,6 +689,46 @@
       document.getElementById('roster-modal').style.display = 'none';
     });
 
+    // Directional arrowheads along the orbit ring: cones laid tangent
+    // to the path, pointing the way the satellite travels. They live
+    // in the globe scene (not the clickable custom layer), and depth
+    // testing hides the far side so arrows never show through Earth.
+    function clearOrbitArrows() {
+      if (!orbitArrowGroup) return;
+      if (globe) globe.scene().remove(orbitArrowGroup);
+      orbitArrowGroup.traverse(obj => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) obj.material.dispose();
+      });
+      orbitArrowGroup = null;
+    }
+    function drawOrbitArrows(coords, color) {
+      clearOrbitArrows();
+      if (!globe || !window.THREE || coords.length < 8) return;
+      const group = new THREE.Group();
+      const material = new THREE.MeshBasicMaterial({ color: color || '#38bdf8' });
+      const geometry = new THREE.ConeGeometry(1.7, 5.0, 12);
+      const up = new THREE.Vector3(0, 1, 0);
+      const arrowCount = 8;
+      for (let i = 0; i < arrowCount; i++) {
+        const idx = Math.floor((i + 0.5) * coords.length / arrowCount);
+        const here = coords[idx];
+        const next = coords[(idx + 1) % coords.length];
+        const prev = coords[(idx - 1 + coords.length) % coords.length];
+        const pos = globe.getCoords(here.lat, here.lng, here.alt);
+        const ahead = globe.getCoords(next.lat, next.lng, next.alt);
+        const behind = globe.getCoords(prev.lat, prev.lng, prev.alt);
+        const tangent = new THREE.Vector3(
+          ahead.x - behind.x, ahead.y - behind.y, ahead.z - behind.z).normalize();
+        const cone = new THREE.Mesh(geometry, material);
+        cone.position.set(pos.x, pos.y, pos.z);
+        cone.quaternion.setFromUnitVectors(up, tangent);
+        group.add(cone);
+      }
+      orbitArrowGroup = group;
+      globe.scene().add(group);
+    }
+
     // Select Satellite
     function selectSatellite(s) {
       activeSat = s;
@@ -540,10 +738,13 @@
       globe.controls().autoRotate = false;
       updateRotateUI();
 
-      // Render 3D Orbit Path
+      // Render the one solid current-orbit ring + direction arrows
       if (s.satrec) {
-        const pathCoords = calculateOrbitPath(s.satrec, 100, 2);
+        const pathCoords = calculateOrbitPath(s.satrec);
         globe.pathsData([{ coords: pathCoords, color: s.color }]);
+        drawOrbitArrows(pathCoords, s.color);
+      } else {
+        clearOrbitArrows();
       }
 
       // Smooth camera pan to satellite
@@ -592,15 +793,43 @@
       if (globe) {
         globe.pathsData([]);
       }
+      clearOrbitArrows();
       activeSat = null;
     });
 
-    // Startup & Live Tick Loop
-    window.addEventListener('DOMContentLoaded', () => {
-      initGlobe();
-      loadSatellites();
-      setInterval(updateSatellitePositions, 1000);
-    });
+    // Startup: libraries, globe textures, and satellite data load in
+    // parallel; the overlay percentage is the weighted sum of those
+    // real tasks and reaches 100% only after the globe reports ready
+    // AND the first satellite sprites have been placed and painted.
+    async function boot() {
+      setLoadProgress('libraries', 0, 'Loading 3D libraries…');
+      try {
+        const [, textures, satCount] = await Promise.all([
+          loadLibraries(),
+          Promise.all([
+            textureUrl('earth', ASSETS.earth, 'Loading Earth texture…', 1461877),
+            textureUrl('bump', ASSETS.bump, 'Loading terrain detail…', 378243),
+            textureUrl('sky', ASSETS.sky, 'Loading star background…', 904154)
+          ]).then(([earth, bump, sky]) => ({ earth, bump, sky })),
+          fetchSatelliteData()
+        ]);
+        setLoadProgress('render', 0.3, `Placing ${satCount} satellites…`);
+        const globeReady = initGlobe(textures);
+        updateSatellitePositions();
+        renderRosterList();
+        setLoadProgress('render', 0.7, 'Rendering globe…');
+        await globeReady;
+        // Two frames so the first sprites are actually on screen.
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        finishLoading();
+        setInterval(updateSatellitePositions, 1000);
+      } catch (err) {
+        console.error('SatTrack failed to load:', err);
+        failLoading('Could not finish loading — check your connection and try again. (' +
+          (err && err.message ? err.message : err) + ')');
+      }
+    }
+    window.addEventListener('DOMContentLoaded', boot);
   </script>
 </body>
 </html>
