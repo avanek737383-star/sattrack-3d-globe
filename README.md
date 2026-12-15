@@ -32,6 +32,10 @@ The selected satellite's trail is one full period centered on the satellite
 been) and half an orbit ahead in a bright, thicker line (where it is going),
 joined at the satellite's current position, with a legend in the telemetry
 drawer. Sampling is dense (720 steps per period) so the path is smooth
-instead of kinked/wobbly like the old 2-minute steps, and cone arrowheads on
-both halves point the way the satellite travels; far-side arrows are hidden
-by depth testing so nothing shows through the Earth.
+instead of kinked/wobbly like the old 2-minute steps. Multiple cone
+arrowheads mark the trajectory (v1.4.0): 6 per half, 12 total, one every
+1/12 of a period, smaller/dimmer on the past half and full-size/bright
+ahead, all pointing the way the satellite travels with wide-baseline
+(~1-minute) tangents; the nearest arrow sits 1/24 of a period from the
+satellite marker so none overlaps it, and far-side arrows are hidden by
+depth testing so nothing shows through the Earth.

@@ -66,6 +66,24 @@ check("orbit direction arrowheads on both halves",
       and "trail.future" in html)
 check("arrow tangent uses wide baseline",
       "coords[idx + span]" in html and "coords[idx - span]" in html)
+# v1.4.0 multiple trajectory arrows: 6 per half / 12 total, one
+# every 1/12 period; numeric placement on the 361-point halves
+check("multiple arrows per half, both halves use the constant",
+      "ORBIT_ARROWS_PER_HALF = 6" in html
+      and html.count("count: ORBIT_ARROWS_PER_HALF") == 2
+      and "count: 4" not in html)
+_half = 361  # points per half (720 samples + shared midpoint)
+_idx = [(i + 0.5) * _half // 6 for i in range(6)]
+check("arrow spacing is 1/12 period, nearest clears the satellite",
+      _idx == [30, 90, 150, 210, 270, 330]
+      and all(b - a == 60 for a, b in zip(_idx, _idx[1:]))
+      and _idx[0] == 30 and _half - 1 - _idx[-1] == 30)
+check("arrows enlarged, past smaller than future",
+      "ConeGeometry(2.0, 5.8, 12)" in html
+      and "scale: 0.78" in html and "scale: 1.05" in html)
+check("legend names arrow direction",
+      "trail-arrow-glyph" in html and ">direction<" in html
+      and "arrowheads show direction of travel" in html)
 # Core features untouched
 check("roster present", "btn-open-roster" in html and "roster-modal" in html)
 check("auto-rotate present", "btn-toggle-rotate" in html)

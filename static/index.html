@@ -173,6 +173,7 @@
     .trail-swatch { width: 26px; height: 4px; border-radius: 999px; background: var(--accent); }
     .trail-swatch-past { opacity: 0.32; margin-left: 8px; }
     .trail-swatch-past:first-child { margin-left: 0; }
+    .trail-arrow-glyph { color: var(--accent); font-size: 0.85rem; line-height: 1; margin-left: 8px; }
 
     .drawer-actions { display: flex; gap: 8px; margin-top: 2px; }
     .action-btn {
@@ -294,9 +295,10 @@
       </div>
     </div>
 
-    <div class="trail-legend" aria-label="Orbit trail legend">
+    <div class="trail-legend" aria-label="Orbit trail legend: dim line is where it has been, bright line is where it is going, arrowheads show direction of travel">
       <span class="trail-swatch trail-swatch-past"></span><span>where it's been</span>
       <span class="trail-swatch"></span><span>where it's going</span>
+      <span class="trail-arrow-glyph" aria-hidden="true">&#10148;</span><span>direction</span>
     </div>
 
     <div class="drawer-actions">
@@ -747,17 +749,25 @@
       });
       orbitArrowGroup = null;
     }
+    // Multiple trajectory arrows (v1.4.0): 6 per half, 12 total,
+    // one every 1/12 of a period (30 degrees of orbit). Depth
+    // testing hides the far side, so ~6 read on the visible side
+    // instead of a single arrow. Placement is offset half a
+    // spacing from each end, so the nearest arrow sits 1/24 of a
+    // period (15 degrees) from the satellite marker itself and
+    // never overlaps it.
+    const ORBIT_ARROWS_PER_HALF = 6;
     function drawOrbitArrows(trail, color) {
       clearOrbitArrows();
       if (!globe || !window.THREE || !trail) return;
       const group = new THREE.Group();
-      const geometry = new THREE.ConeGeometry(1.7, 5.0, 12);
+      const geometry = new THREE.ConeGeometry(2.0, 5.8, 12);
       const up = new THREE.Vector3(0, 1, 0);
       // Arrows on both halves, all pointing the way the satellite
       // travels: smaller/dimmer behind it, full-size ahead of it.
       const segments = [
-        { coords: trail.past, color: dimTrailColor(color), count: 4, scale: 0.72 },
-        { coords: trail.future, color: color || '#38bdf8', count: 4, scale: 1 }
+        { coords: trail.past, color: dimTrailColor(color), count: ORBIT_ARROWS_PER_HALF, scale: 0.78 },
+        { coords: trail.future, color: color || '#38bdf8', count: ORBIT_ARROWS_PER_HALF, scale: 1.05 }
       ];
       segments.forEach(segment => {
         const coords = segment.coords;
@@ -809,6 +819,9 @@
         drawOrbitArrows(trail, s.color);
         document.querySelectorAll('.trail-swatch').forEach(el => {
           el.style.background = s.color;
+        });
+        document.querySelectorAll('.trail-arrow-glyph').forEach(el => {
+          el.style.color = s.color;
         });
       } else {
         clearOrbitArrows();
