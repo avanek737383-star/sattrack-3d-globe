@@ -27,7 +27,11 @@ document load, which is much earlier). Satellite sprites are fat-finger
 sized (scale 21.0 stations / 14.5 others, up from 14.0 / 9.5); sprite scale
 is both the visual size and the tap target.
 
-The selected satellite's orbit is one solid ring for its current orbit only
-(one full period from now, no past/future segments, no dashing) with cone
-arrowheads laid tangent to the path showing direction of travel; far-side
-arrows are hidden by depth testing so nothing shows through the Earth.
+The selected satellite's trail is one full period centered on the satellite
+(v1.3.0): half an orbit behind it in a dimmer, thinner line (where it has
+been) and half an orbit ahead in a bright, thicker line (where it is going),
+joined at the satellite's current position, with a legend in the telemetry
+drawer. Sampling is dense (720 steps per period) so the path is smooth
+instead of kinked/wobbly like the old 2-minute steps, and cone arrowheads on
+both halves point the way the satellite travels; far-side arrows are hidden
+by depth testing so nothing shows through the Earth.

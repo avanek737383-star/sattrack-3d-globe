@@ -166,6 +166,14 @@
     .metric-label { font-size: 0.62rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; }
     .metric-val { font-size: 0.95rem; font-weight: 800; color: #fff; font-family: monospace; margin-top: 2px; }
 
+    .trail-legend {
+      display: flex; align-items: center; justify-content: center; gap: 7px;
+      color: var(--text-muted); font-size: 0.72rem; font-weight: 700;
+    }
+    .trail-swatch { width: 26px; height: 4px; border-radius: 999px; background: var(--accent); }
+    .trail-swatch-past { opacity: 0.32; margin-left: 8px; }
+    .trail-swatch-past:first-child { margin-left: 0; }
+
     .drawer-actions { display: flex; gap: 8px; margin-top: 2px; }
     .action-btn {
       flex: 1; padding: 10px; border-radius: 10px; font-size: 0.8rem; font-weight: 800;
@@ -284,6 +292,11 @@
         <span class="metric-label">Sub-Satellite Lon</span>
         <span id="sat-lon" class="metric-val">--°</span>
       </div>
+    </div>
+
+    <div class="trail-legend" aria-label="Orbit trail legend">
+      <span class="trail-swatch trail-swatch-past"></span><span>where it's been</span>
+      <span class="trail-swatch"></span><span>where it's going</span>
     </div>
 
     <div class="drawer-actions">
@@ -414,16 +427,30 @@
 
     // Screen-awake is handled by the Service Launcher master toggle.
 
-    // Orbit Path Calculation: the satellite's current orbit only —
-    // one full period starting now, as a single closed ring. No past
-    // segment and no separate future segment overlapping it.
-    function calculateOrbitPath(satrec, stepMins = 2) {
+    // Orbit trail: one full period centered on the satellite — half
+    // an orbit behind it (where it has been / where it came from) and
+    // half an orbit ahead (where it is going), meeting at its current
+    // position. Centering matters: a future-only full ring wraps all
+    // the way around and its far end approaches the satellite from
+    // behind, which reads as a stray line pointing the wrong way.
+    //
+    // Sampling is dense (720 steps per period, ~8 s apart for LEO):
+    // the old 2-minute steps were ~12 degrees of orbit apart, so the
+    // straight chords between points showed as visible kinks/wobble.
+    const ORBIT_TRAIL_SAMPLES = 720;
+    function calculateOrbitTrail(satrec) {
       const now = new Date();
       const coords = [];
       // satrec.no is mean motion in rad/min; period = 2π / no minutes.
       const periodMins = satrec.no > 0 ? (2 * Math.PI / satrec.no) : 95;
-      for (let m = 0; m <= periodMins; m += stepMins) {
-        const t = new Date(now.getTime() + m * 60000);
+      const halfPeriodMins = periodMins / 2;
+      const stepMins = periodMins / ORBIT_TRAIL_SAMPLES;
+      for (let i = 0; i <= ORBIT_TRAIL_SAMPLES; i++) {
+        // Midpoint sample is exactly "now" (forced, so floating
+        // point cannot leave the join point in only one half).
+        const offsetMins = i === ORBIT_TRAIL_SAMPLES / 2
+          ? 0 : -halfPeriodMins + i * stepMins;
+        const t = new Date(now.getTime() + offsetMins * 60000);
         const posAndVel = satellite.propagate(satrec, t);
         if (posAndVel.position) {
           const gmst = satellite.gstime(t);
@@ -431,10 +458,27 @@
           const lat = satellite.degreesLat(geodetic.latitude);
           const lng = satellite.degreesLong(geodetic.longitude);
           const alt = Math.max(0.04, Math.min(geodetic.height / 6371, 5.5));
-          coords.push({ lat, lng, alt });
+          coords.push({ lat, lng, alt, offsetMins });
         }
       }
-      return coords;
+      return {
+        // Both halves include the current-position point (offset 0)
+        // so the dim past trail and bright future path join seamlessly
+        // exactly where the satellite sprite sits.
+        past: coords.filter(c => c.offsetMins <= 0),
+        future: coords.filter(c => c.offsetMins >= 0),
+        periodMins
+      };
+    }
+
+    // Past trail color: the satellite's own color, dimmed toward the
+    // background so "already flown" reads quieter than "still to come"
+    // without needing dashes (which can look like missing segments).
+    function dimTrailColor(hex) {
+      if (!/^#[0-9a-f]{6}$/i.test(hex || '')) return hex || '#38bdf8';
+      const channel = i => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.38 + 10)
+        .toString(16).padStart(2, '0');
+      return '#' + channel(1) + channel(3) + channel(5);
     }
 
     // Canvas Billboard Texture Generator (Big, High-Visibility Clickable Satellite Sprites)
@@ -550,9 +594,10 @@
         .pathPointLng('lng')
         .pathPointAlt('alt')
         .pathColor(d => d.color)
-        // Solid line: no dash length/gap/animation, so no segment of
-        // the orbit ever disappears or appears duplicated.
-        .pathStroke(2.2);
+        // Solid lines: no dash length/gap/animation, so no segment of
+        // the trail ever disappears or appears duplicated. The past
+        // segment is thinner (and dimmer) than the future segment.
+        .pathStroke(d => d.stroke || 2.2);
 
       // Camera view centered on North America initially
       globe.pointOfView({ lat: 42.88, lng: -85.83, altitude: 2.2 }, 1000);
@@ -702,29 +747,44 @@
       });
       orbitArrowGroup = null;
     }
-    function drawOrbitArrows(coords, color) {
+    function drawOrbitArrows(trail, color) {
       clearOrbitArrows();
-      if (!globe || !window.THREE || coords.length < 8) return;
+      if (!globe || !window.THREE || !trail) return;
       const group = new THREE.Group();
-      const material = new THREE.MeshBasicMaterial({ color: color || '#38bdf8' });
       const geometry = new THREE.ConeGeometry(1.7, 5.0, 12);
       const up = new THREE.Vector3(0, 1, 0);
-      const arrowCount = 8;
-      for (let i = 0; i < arrowCount; i++) {
-        const idx = Math.floor((i + 0.5) * coords.length / arrowCount);
-        const here = coords[idx];
-        const next = coords[(idx + 1) % coords.length];
-        const prev = coords[(idx - 1 + coords.length) % coords.length];
-        const pos = globe.getCoords(here.lat, here.lng, here.alt);
-        const ahead = globe.getCoords(next.lat, next.lng, next.alt);
-        const behind = globe.getCoords(prev.lat, prev.lng, prev.alt);
-        const tangent = new THREE.Vector3(
-          ahead.x - behind.x, ahead.y - behind.y, ahead.z - behind.z).normalize();
-        const cone = new THREE.Mesh(geometry, material);
-        cone.position.set(pos.x, pos.y, pos.z);
-        cone.quaternion.setFromUnitVectors(up, tangent);
-        group.add(cone);
-      }
+      // Arrows on both halves, all pointing the way the satellite
+      // travels: smaller/dimmer behind it, full-size ahead of it.
+      const segments = [
+        { coords: trail.past, color: dimTrailColor(color), count: 4, scale: 0.72 },
+        { coords: trail.future, color: color || '#38bdf8', count: 4, scale: 1 }
+      ];
+      segments.forEach(segment => {
+        const coords = segment.coords;
+        if (!coords || coords.length < 8) return;
+        const material = new THREE.MeshBasicMaterial({ color: segment.color });
+        // Tangent over a wide baseline (~1 minute of travel), not the
+        // neighboring 8-second samples, so arrowheads sit squarely on
+        // the path instead of jittering with each tiny step.
+        const span = Math.max(2, Math.min(8, Math.round(coords.length / 72)));
+        for (let i = 0; i < segment.count; i++) {
+          const rawIdx = Math.floor((i + 0.5) * coords.length / segment.count);
+          const idx = Math.max(span, Math.min(coords.length - 1 - span, rawIdx));
+          const here = coords[idx];
+          const next = coords[idx + span];
+          const prev = coords[idx - span];
+          const pos = globe.getCoords(here.lat, here.lng, here.alt);
+          const ahead = globe.getCoords(next.lat, next.lng, next.alt);
+          const behind = globe.getCoords(prev.lat, prev.lng, prev.alt);
+          const tangent = new THREE.Vector3(
+            ahead.x - behind.x, ahead.y - behind.y, ahead.z - behind.z).normalize();
+          const cone = new THREE.Mesh(geometry, material);
+          cone.position.set(pos.x, pos.y, pos.z);
+          cone.quaternion.setFromUnitVectors(up, tangent);
+          cone.scale.setScalar(segment.scale);
+          group.add(cone);
+        }
+      });
       orbitArrowGroup = group;
       globe.scene().add(group);
     }
@@ -738,11 +798,18 @@
       globe.controls().autoRotate = false;
       updateRotateUI();
 
-      // Render the one solid current-orbit ring + direction arrows
+      // Render the centered trail: dim past half + bright future
+      // half, joined at the satellite, with direction arrows on both
       if (s.satrec) {
-        const pathCoords = calculateOrbitPath(s.satrec);
-        globe.pathsData([{ coords: pathCoords, color: s.color }]);
-        drawOrbitArrows(pathCoords, s.color);
+        const trail = calculateOrbitTrail(s.satrec);
+        globe.pathsData([
+          { coords: trail.past, color: dimTrailColor(s.color), stroke: 1.5 },
+          { coords: trail.future, color: s.color, stroke: 2.8 }
+        ]);
+        drawOrbitArrows(trail, s.color);
+        document.querySelectorAll('.trail-swatch').forEach(el => {
+          el.style.background = s.color;
+        });
       } else {
         clearOrbitArrows();
       }
