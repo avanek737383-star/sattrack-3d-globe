@@ -61,3 +61,16 @@ for altitude). The UI accent, atmosphere rim, background tint, and a
 header chip (Day / Golden hour / Twilight / Night where Andrew is,
 from real solar elevation once location lands) follow the time of
 day; the sun/phase refresh every 30 seconds.
+
+Follow mode (v1.7.0, Andrew Dec 20): tapping a satellite (globe or
+roster) auto-centers it and follows it — the satellite stays
+dead-center while the globe rotates underneath (re-propagated every
+animation frame, pinch zoom preserved, drag rotate/pan disabled so a
+thumb can't fight the follow). There is no Center button and no big
+bottom CLOSE button; each bottom flyout (telemetry drawer and roster)
+has just an X in its upper-right corner. Tapping the telemetry X
+stops following and snaps back to the exact view and auto-rotate
+state from before the first selection (switching satellites while
+following keeps that original return view). The orbit trail
+re-centers every 30 seconds while following, and location
+auto-centering never steals the camera mid-follow.

@@ -175,13 +175,20 @@
     .trail-swatch { width: 26px; height: 4px; border-radius: 999px; background: var(--accent); }
     .trail-arrow-glyph { color: var(--accent); font-size: 0.85rem; line-height: 1; margin-left: 8px; }
 
-    .drawer-actions { display: flex; gap: 8px; margin-top: 2px; }
-    .action-btn {
-      flex: 1; padding: 10px; border-radius: 10px; font-size: 0.8rem; font-weight: 800;
-      border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
+    /* Close is just an X in the upper-right corner of each bottom
+       flyout (Andrew Dec 20) — no big bottom CLOSE button. */
+    .flyout-close {
+      position: absolute; top: 10px; right: 10px; z-index: 2;
+      width: 38px; height: 38px; border-radius: 50%; border: 1px solid var(--card-border);
+      background: rgba(239, 68, 68, 0.92); color: #fff; font-size: 1rem; font-weight: 900;
+      display: flex; align-items: center; justify-content: center; cursor: pointer;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.35); -webkit-tap-highlight-color: transparent;
     }
-    .btn-focus { background: var(--accent); color: #030712; }
-    .btn-close { background: #ef4444; color: #fff; font-weight: 900; }
+    .flyout-close:active { transform: scale(0.94); }
+    .roster-header, .drawer-header { padding-right: 46px; }
+    .follow-status {
+      text-align: center; color: var(--text-muted); font-size: 0.72rem; font-weight: 700;
+    }
 
     /* You-are-here pill: sits above bottom controls, tap re-centers */
     #btn-my-location {
@@ -213,7 +220,6 @@
       .roster-card { background: rgba(15, 23, 42, 0.04); border-color: rgba(15, 23, 42, 0.08); }
       .metrics-grid { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.08); }
       #roster-modal, #telemetry-drawer { box-shadow: 0 -10px 40px rgba(15, 23, 42, 0.25); }
-      .btn-focus { color: #ffffff; }
     }
 
   </style>
@@ -262,9 +268,9 @@
 
   <!-- SATELLITE ROSTER DRAWER (FOR EASY TOUCH ACCESS) -->
   <div id="roster-modal">
+    <button id="btn-close-roster" class="flyout-close" type="button" aria-label="Close satellite roster">✕</button>
     <div class="roster-header">
       <div class="roster-title">🛰️ Active Satellite Fleet</div>
-      <button id="btn-close-roster" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:6px 14px;font-weight:900;font-size:0.8rem;cursor:pointer;">✕ CLOSE</button>
     </div>
     <div id="roster-list" class="roster-list">
       <!-- Generated dynamically -->
@@ -273,6 +279,7 @@
 
   <!-- TELEMETRY HUD DRAWER -->
   <div id="telemetry-drawer">
+    <button id="btn-close-drawer" class="flyout-close" type="button" aria-label="Close satellite details and return to previous view">✕</button>
     <div class="drawer-header">
       <div>
         <div id="sat-name" class="drawer-name">ISS (ZARYA)</div>
@@ -315,10 +322,7 @@
       <span class="trail-arrow-glyph" aria-hidden="true">&#10148;</span><span>direction</span>
     </div>
 
-    <div class="drawer-actions">
-      <button id="btn-focus-sat" class="action-btn btn-focus">🎯 Center On Satellite</button>
-      <button id="btn-close-drawer" class="action-btn btn-close">✕ CLOSE</button>
-    </div>
+    <div class="follow-status">🎯 Following — satellite stays centered, globe moves underneath. Tap ✕ to return.</div>
   </div>
 
   <script>
@@ -334,6 +338,15 @@
     let currentSun = null;
     let sunLight = null;
     let ambientLight = null;
+    // Follow mode (v1.7.0, Andrew Dec 20): selecting a satellite
+    // auto-centers it and keeps it centered while the globe rotates
+    // underneath; the X snaps back to the view from before selection.
+    let previousView = null;       // {lat, lng, altitude, autoRotate}
+    let followAnimationId = null;  // requestAnimationFrame handle
+    let followTransition = null;   // {from, startedAt, durationMs, targetAltitude}
+    let followTrailUpdatedAt = 0;
+    let pendingRestoreView = null; // snap-back target if reselecting mid-return
+    let pendingRestoreTimer = null;
 
     // ---- Day/night shading everywhere (v1.6.0, Andrew Dec 20) -------
     // Real sun, not a fixed lamp: NOAA solar declination + equation of
@@ -865,6 +878,19 @@
       processedSatellites = objects;
       if (globe) {
         globe.customLayerData(processedSatellites);
+        // While following (possibly for minutes), keep the orbit
+        // trail re-centered on the satellite instead of letting its
+        // midpoint go stale where the satellite used to be.
+        if (activeSat && activeSat.satrec &&
+            Date.now() - followTrailUpdatedAt > 30000) {
+          followTrailUpdatedAt = Date.now();
+          const trail = calculateOrbitTrail(activeSat.satrec);
+          globe.pathsData([
+            { coords: trail.past, color: activeSat.color, stroke: 2.8 },
+            { coords: trail.future, color: activeSat.color, stroke: 2.8 }
+          ]);
+          drawOrbitArrows(trail, activeSat.color);
+        }
       }
     }
 
@@ -966,14 +992,132 @@
       globe.scene().add(group);
     }
 
+    // ---- Follow mode (v1.7.0) --------------------------------------
+    // The satellite stays dead-center and the Earth moves underneath
+    // it. We re-propagate just the selected satellite every frame
+    // (cheap: one SGP4) and point the camera at its live lat/lng,
+    // preserving whatever altitude the user pinch-zooms to. Drag
+    // rotate/pan are disabled while following so a thumb can't fight
+    // the follow; zoom stays live.
+    function liveSatLatLng(s) {
+      if (s && s.satrec && window.satellite) {
+        const now = new Date();
+        const posAndVel = satellite.propagate(s.satrec, now);
+        if (posAndVel.position && !isNaN(posAndVel.position.x)) {
+          const geodetic = satellite.eciToGeodetic(
+            posAndVel.position, satellite.gstime(now));
+          return {
+            lat: satellite.degreesLat(geodetic.latitude),
+            lng: satellite.degreesLong(geodetic.longitude)
+          };
+        }
+      }
+      return s ? { lat: s.lat, lng: s.lng } : null;
+    }
+    function shortestLngDelta(fromLng, toLng) {
+      return ((toLng - fromLng + 540) % 360) - 180;
+    }
+    function followFrame() {
+      followAnimationId = null;
+      if (!activeSat || !globe) return;
+      const target = liveSatLatLng(activeSat);
+      if (!target) return;
+      const now = performance.now();
+      if (followTransition) {
+        const t = Math.min(1, (now - followTransition.startedAt) /
+          followTransition.durationMs);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const from = followTransition.from;
+        globe.pointOfView({
+          lat: from.lat + (target.lat - from.lat) * eased,
+          lng: from.lng + shortestLngDelta(from.lng, target.lng) * eased,
+          altitude: from.altitude +
+            (followTransition.targetAltitude - from.altitude) * eased
+        }, 0);
+        if (t >= 1) followTransition = null;
+      } else {
+        // Locked on: keep the satellite centered, keep the user's zoom.
+        const altitude = globe.pointOfView().altitude;
+        globe.pointOfView({ lat: target.lat, lng: target.lng, altitude }, 0);
+      }
+      followAnimationId = requestAnimationFrame(followFrame);
+    }
+    function startFollowingSatellite(targetAltitude) {
+      if (!globe || !activeSat) return;
+      const controls = globe.controls();
+      controls.autoRotate = false;
+      controls.enableRotate = false;
+      controls.enablePan = false;
+      controls.enableZoom = true;
+      const from = globe.pointOfView();
+      followTransition = {
+        from: { lat: from.lat, lng: from.lng, altitude: from.altitude },
+        startedAt: performance.now(),
+        durationMs: 900,
+        targetAltitude: targetAltitude || from.altitude
+      };
+      if (followAnimationId === null) {
+        followAnimationId = requestAnimationFrame(followFrame);
+      }
+    }
+    function stopFollowingSatellite(restoreView) {
+      if (followAnimationId !== null) {
+        cancelAnimationFrame(followAnimationId);
+        followAnimationId = null;
+      }
+      followTransition = null;
+      if (!globe) { previousView = null; return; }
+      const controls = globe.controls();
+      controls.enableRotate = true;
+      controls.enablePan = true;
+      controls.enableZoom = true;
+      const restore = restoreView ? previousView : null;
+      previousView = null;
+      pendingRestoreView = restore;
+      if (restore) {
+        isAutoRotating = !!restore.autoRotate;
+        controls.autoRotate = false;
+        updateRotateUI();
+        globe.pointOfView(
+          { lat: restore.lat, lng: restore.lng, altitude: restore.altitude }, 900);
+        // Resume the prior auto-rotate only after the snap-back lands,
+        // so it doesn't fight the transition.
+        pendingRestoreTimer = setTimeout(() => {
+          pendingRestoreTimer = null;
+          pendingRestoreView = null;
+          if (!activeSat && globe) {
+            globe.controls().autoRotate = isAutoRotating;
+          }
+        }, 950);
+      } else {
+        controls.autoRotate = isAutoRotating;
+      }
+    }
+
     // Select Satellite
     function selectSatellite(s) {
+      // Remember where Andrew was looking before the FIRST selection,
+      // so the X can snap back there. Switching satellites while
+      // already following keeps that original view.
+      const wasFollowing = !!activeSat;
+      if (!wasFollowing && globe) {
+        if (pendingRestoreView) {
+          // Reselected during the snap-back: the view to return to
+          // is still the original one, not mid-transition.
+          previousView = pendingRestoreView;
+          pendingRestoreView = null;
+          if (pendingRestoreTimer) clearTimeout(pendingRestoreTimer);
+          pendingRestoreTimer = null;
+        } else {
+          const pov = globe.pointOfView();
+          previousView = {
+            lat: pov.lat, lng: pov.lng, altitude: pov.altitude,
+            autoRotate: isAutoRotating
+          };
+        }
+      }
       activeSat = s;
-      
-      // Stop rotation when focusing on a target
-      isAutoRotating = false;
-      globe.controls().autoRotate = false;
-      updateRotateUI();
+      followTrailUpdatedAt = Date.now();
 
       // Render the centered trail: past half + future half in ONE
       // shade and width (v1.5.0), joined at the satellite, with
@@ -995,8 +1139,10 @@
         clearOrbitArrows();
       }
 
-      // Smooth camera pan to satellite
-      globe.pointOfView({ lat: s.lat, lng: s.lng, altitude: 1.8 }, 1200);
+      // Auto-center and follow: no Center button needed. First
+      // selection zooms to the familiar 1.8 altitude; switching
+      // satellites keeps the zoom Andrew already chose.
+      startFollowingSatellite(wasFollowing ? null : 1.8);
 
       updateTelemetryHUD(s);
       document.getElementById('telemetry-drawer').style.display = 'flex';
@@ -1029,13 +1175,8 @@
     }
 
 
-    // Drawer Buttons
-    document.getElementById('btn-focus-sat').addEventListener('click', () => {
-      if (activeSat && globe) {
-        globe.pointOfView({ lat: activeSat.lat, lng: activeSat.lng, altitude: 1.4 }, 1000);
-      }
-    });
-
+    // Flyout X: close details, stop following, snap back to the
+    // exact view (and auto-rotate state) from before selection.
     document.getElementById('btn-close-drawer').addEventListener('click', () => {
       document.getElementById('telemetry-drawer').style.display = 'none';
       if (globe) {
@@ -1043,6 +1184,7 @@
       }
       clearOrbitArrows();
       activeSat = null;
+      stopFollowingSatellite(true);
     });
 
     // ---- Your location (v1.5.0) ------------------------------------
@@ -1060,7 +1202,7 @@
       if (globe) {
         globe.pointsData([myLocation]);
         globe.ringsData([myLocation]);
-        if (centerCamera) {
+        if (centerCamera && !activeSat) {
           isAutoRotating = false;
           globe.controls().autoRotate = false;
           updateRotateUI();
@@ -1091,6 +1233,7 @@
         { enableHighAccuracy: false, timeout: 15000, maximumAge: 300000 });
     }
     document.getElementById('btn-my-location').addEventListener('click', () => {
+      if (activeSat) return; // following wins until the X is tapped
       if (myLocation && globe) {
         isAutoRotating = false;
         globe.controls().autoRotate = false;

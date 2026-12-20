@@ -121,6 +121,35 @@ check("time-of-day phase styling + chip",
       and "atmosphereColor(style.atmo)" in html)
 check("terminator refreshes on a timer",
       "setInterval(updateDayNight, 30000)" in html)
+
+# v1.7.0 follow mode (Andrew Dec 20): select auto-centers + follows
+# (satellite centered, globe moves underneath), X upper-right of each
+# bottom flyout, close snaps back to the pre-selection view
+check("no Center/CLOSE bottom buttons",
+      "btn-focus-sat" not in html and "Center On Satellite" not in html
+      and "✕ CLOSE" not in html and "drawer-actions" not in html)
+check("X upper-right of both bottom flyouts",
+      html.count('class="flyout-close"') == 2
+      and ".flyout-close {" in html and "position: absolute; top: 10px; right: 10px" in html
+      and 'id="btn-close-drawer" class="flyout-close"' in html
+      and 'id="btn-close-roster" class="flyout-close"' in html)
+check("select saves previous view once, auto-centers and follows",
+      "previousView = {" in html and "wasFollowing" in html
+      and "startFollowingSatellite(wasFollowing ? null : 1.8)" in html)
+check("follow keeps satellite centered every frame, preserves zoom",
+      "function followFrame" in html and "requestAnimationFrame(followFrame)" in html
+      and "liveSatLatLng(activeSat)" in html
+      and "const altitude = globe.pointOfView().altitude" in html
+      and "controls.enableRotate = false" in html
+      and "controls.enableZoom = true" in html)
+check("close stops following and snaps back to previous view",
+      "stopFollowingSatellite(true)" in html
+      and "globe.pointOfView(\n          { lat: restore.lat, lng: restore.lng, altitude: restore.altitude }, 900)" in html
+      and "controls.enableRotate = true" in html)
+check("location cannot steal camera while following",
+      "if (centerCamera && !activeSat)" in html
+      and "if (activeSat) return; // following wins" in html)
+
 # Core features untouched
 check("roster present", "btn-open-roster" in html and "roster-modal" in html)
 check("auto-rotate present", "btn-toggle-rotate" in html)
