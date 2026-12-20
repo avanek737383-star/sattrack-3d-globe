@@ -49,3 +49,15 @@ arrowheads mark the trajectory (v1.4.0): 6 per half, 12 total, one every
 (~1-minute) tangents; the nearest arrow sits 1/24 of a period from the
 satellite marker so none overlaps it, and far-side arrows are hidden by
 depth testing so nothing shows through the Earth.
+
+Day/night shading (v1.6.0, Andrew Dec 20): the globe is lit by the
+real sun — NOAA solar declination + equation of time place the
+subsolar point for right now, the directional light sits over it, and
+the terminator falls where it actually is (low blue ambient keeps the
+night side readable). Satellite sprites dim blue-grey inside Earth's
+shadow and blush warm crossing the terminator (a satellite stays
+sunlit past the ground terminator, so the shadow threshold accounts
+for altitude). The UI accent, atmosphere rim, background tint, and a
+header chip (Day / Golden hour / Twilight / Night where Andrew is,
+from real solar elevation once location lands) follow the time of
+day; the sun/phase refresh every 30 seconds.

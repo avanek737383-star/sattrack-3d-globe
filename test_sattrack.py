@@ -102,6 +102,25 @@ check("location auto-prompt on open",
 check("you-are-here marker and pill",
       "btn-my-location" in html and "pointsData([myLocation])" in html
       and "ringsData([myLocation])" in html and "You are here" in html)
+# v1.6.0 day/night shading everywhere: real sun position drives the
+# globe light (terminator), satellite sprites dim in Earth's shadow,
+# UI accent/atmosphere/chip follow time of day where Andrew is
+check("sun position from declination + equation of time",
+      "function sunPosition" in html and "eqtime" in html
+      and "decl" in html and "-15 * (utcHours - 12)" in html)
+check("globe light sits over subsolar point",
+      "globe.lights([ambientLight, sunLight])" in html
+      and "globe.getCoords(currentSun.lat, currentSun.lng, 8)" in html
+      and "AmbientLight(0x8fb8dd" in html)
+check("satellites dim in eclipse, warm at terminator",
+      "satelliteSunFactor" in html and "shadowCos" in html
+      and "goldenBand" in html and "material.color.setRGB" in html)
+check("time-of-day phase styling + chip",
+      "PHASE_STYLE" in html and "sun-chip" in html
+      and "live terminator" in html
+      and "atmosphereColor(style.atmo)" in html)
+check("terminator refreshes on a timer",
+      "setInterval(updateDayNight, 30000)" in html)
 # Core features untouched
 check("roster present", "btn-open-roster" in html and "roster-modal" in html)
 check("auto-rotate present", "btn-toggle-rotate" in html)
