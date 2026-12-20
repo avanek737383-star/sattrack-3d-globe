@@ -16,6 +16,17 @@ and its header reserves top-right room so the launcher Awake/close overlay never
 covers the title. The plain-text title sits in the same 52px row as that
 Awake pill / X (v1.2.0, "LIVE ORBITS" badge removed).
 
+One loader overall (v1.5.0, Andrew Dec 19: launcher loader then SatTrack
+loader back to back): inside the Service Launcher, SatTrack hides its own
+overlay and reports its real weighted percentage/stage to the launcher via
+postMessage (registry readySignal 'globe', same protocol as Jukebox); the
+launcher overlay is the only loader and clears at the ready signal.
+Standalone, SatTrack keeps its own overlay. v1.5.0 also auto-prompts for
+location on open and pins an amber you-are-here dot + pulsing ring on the
+globe (position stays on the phone, never sent to the NUC; tap the pill to
+re-center), and the selected satellite's orbit line/arrows are ONE shade
+and width on both halves (no dim-past/bright-future split).
+
 Loading is asset-aware (v1.2.0): SatTrack's own overlay percentage is the
 weighted sum of the real tasks — 3D libraries, Earth texture, terrain bump,
 star background, satellite TLE data (byte progress where the server reports
@@ -28,14 +39,13 @@ sized (scale 21.0 stations / 14.5 others, up from 14.0 / 9.5); sprite scale
 is both the visual size and the tap target.
 
 The selected satellite's trail is one full period centered on the satellite
-(v1.3.0): half an orbit behind it in a dimmer, thinner line (where it has
-been) and half an orbit ahead in a bright, thicker line (where it is going),
+(v1.3.0): half an orbit behind it and half an orbit ahead of it, one shade/width
+since v1.5.0 (originally dimmer behind / brighter ahead),
 joined at the satellite's current position, with a legend in the telemetry
 drawer. Sampling is dense (720 steps per period) so the path is smooth
 instead of kinked/wobbly like the old 2-minute steps. Multiple cone
 arrowheads mark the trajectory (v1.4.0): 6 per half, 12 total, one every
-1/12 of a period, smaller/dimmer on the past half and full-size/bright
-ahead, all pointing the way the satellite travels with wide-baseline
+1/12 of a period, smaller on the past half and full-size ahead, same shade, all pointing the way the satellite travels with wide-baseline
 (~1-minute) tangents; the nearest arrow sits 1/24 of a period from the
 satellite marker so none overlaps it, and far-side arrows are hidden by
 depth testing so nothing shows through the Earth.

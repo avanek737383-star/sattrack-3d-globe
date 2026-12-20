@@ -171,8 +171,6 @@
       color: var(--text-muted); font-size: 0.72rem; font-weight: 700;
     }
     .trail-swatch { width: 26px; height: 4px; border-radius: 999px; background: var(--accent); }
-    .trail-swatch-past { opacity: 0.32; margin-left: 8px; }
-    .trail-swatch-past:first-child { margin-left: 0; }
     .trail-arrow-glyph { color: var(--accent); font-size: 0.85rem; line-height: 1; margin-left: 8px; }
 
     .drawer-actions { display: flex; gap: 8px; margin-top: 2px; }
@@ -182,6 +180,16 @@
     }
     .btn-focus { background: var(--accent); color: #030712; }
     .btn-close { background: #ef4444; color: #fff; font-weight: 900; }
+
+    /* You-are-here pill: sits above bottom controls, tap re-centers */
+    #btn-my-location {
+      position: absolute; bottom: calc(var(--safe-bottom) + 64px); left: 50%;
+      transform: translateX(-50%); z-index: 500; pointer-events: auto;
+      background: var(--card); border: 1px solid #f59e0b; color: #fff;
+      font-size: 0.78rem; font-weight: 800; padding: 8px 14px; border-radius: 20px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.6); cursor: pointer; white-space: nowrap;
+    }
+    #btn-my-location:active { transform: translateX(-50%) scale(0.97); }
 
     @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
   
@@ -245,6 +253,8 @@
     </div>
   </div>
 
+  <button id="btn-my-location" type="button">📍 Finding you…</button>
+
   <!-- SATELLITE ROSTER DRAWER (FOR EASY TOUCH ACCESS) -->
   <div id="roster-modal">
     <div class="roster-header">
@@ -295,9 +305,8 @@
       </div>
     </div>
 
-    <div class="trail-legend" aria-label="Orbit trail legend: dim line is where it has been, bright line is where it is going, arrowheads show direction of travel">
-      <span class="trail-swatch trail-swatch-past"></span><span>where it's been</span>
-      <span class="trail-swatch"></span><span>where it's going</span>
+    <div class="trail-legend" aria-label="Orbit trail legend: one line is the full orbit path, arrowheads show direction of travel">
+      <span class="trail-swatch"></span><span>orbit path</span>
       <span class="trail-arrow-glyph" aria-hidden="true">&#10148;</span><span>direction</span>
     </div>
 
@@ -336,6 +345,27 @@
       render:    { weight: 10, fraction: 0 }
     };
     let loadStage = 'Starting…';
+    // ONE LOADER OVERALL (v1.5.0, Andrew Dec 19: launcher loader then
+    // SatTrack loader back to back). Inside the Service Launcher the
+    // launcher overlay is the only loader: SatTrack hides its own and
+    // reports its real weighted percentage + stage up via postMessage
+    // (same protocol as Jukebox); the launcher holds at each reported
+    // percent and clears only on the 'globe' ready signal. Standalone
+    // (direct link) SatTrack keeps its own overlay as before.
+    const EMBEDDED = window.parent !== window;
+    function reportToLauncher(pct, label) {
+      if (!EMBEDDED) return;
+      try {
+        window.parent.postMessage({
+          type: 'launcher-service-progress', service: 'sat',
+          pct: Math.min(99, pct), label: label || loadStage
+        }, '*');
+      } catch (e) { /* launcher overlay timeout still reveals us */ }
+    }
+    if (EMBEDDED) {
+      const own = document.getElementById('loading-overlay');
+      if (own) own.style.display = 'none';
+    }
     function setLoadProgress(task, fraction, stage) {
       const t = loadTasks[task];
       if (t) t.fraction = Math.max(t.fraction, Math.min(1, fraction));
@@ -348,16 +378,29 @@
       if (pctEl) pctEl.textContent = pct + '%';
       if (barEl) barEl.style.width = pct + '%';
       if (stageEl) stageEl.textContent = loadStage;
+      reportToLauncher(pct);
       return pct;
     }
     function finishLoading() {
       setLoadProgress('render', 1, 'Ready');
+      if (EMBEDDED) {
+        try {
+          window.parent.postMessage({
+            type: 'launcher-service-ready', service: 'sat', ready: 'globe'
+          }, '*');
+        } catch (e) { /* timeout reveal is the fallback */ }
+      }
       const overlay = document.getElementById('loading-overlay');
       if (!overlay) return;
       overlay.classList.add('done');
       setTimeout(() => overlay.remove(), 450);
     }
     function failLoading(message) {
+      // Embedded failures must still be visible once the launcher's
+      // safety timeout reveals the frame: bring our overlay back.
+      const overlay = document.getElementById('loading-overlay');
+      if (overlay) overlay.style.display = 'flex';
+      reportToLauncher(99, 'SatTrack hit a loading problem');
       const stageEl = document.getElementById('loading-stage');
       const retry = document.getElementById('loading-retry');
       if (stageEl) stageEl.textContent = message;
@@ -465,22 +508,12 @@
       }
       return {
         // Both halves include the current-position point (offset 0)
-        // so the dim past trail and bright future path join seamlessly
+        // so the past and future halves join seamlessly
         // exactly where the satellite sprite sits.
         past: coords.filter(c => c.offsetMins <= 0),
         future: coords.filter(c => c.offsetMins >= 0),
         periodMins
       };
-    }
-
-    // Past trail color: the satellite's own color, dimmed toward the
-    // background so "already flown" reads quieter than "still to come"
-    // without needing dashes (which can look like missing segments).
-    function dimTrailColor(hex) {
-      if (!/^#[0-9a-f]{6}$/i.test(hex || '')) return hex || '#38bdf8';
-      const channel = i => Math.round(parseInt(hex.slice(i, i + 2), 16) * 0.38 + 10)
-        .toString(16).padStart(2, '0');
-      return '#' + channel(1) + channel(3) + channel(5);
     }
 
     // Canvas Billboard Texture Generator (Big, High-Visibility Clickable Satellite Sprites)
@@ -599,7 +632,18 @@
         // Solid lines: no dash length/gap/animation, so no segment of
         // the trail ever disappears or appears duplicated. The past
         // segment is thinner (and dimmer) than the future segment.
-        .pathStroke(d => d.stroke || 2.2);
+        .pathStroke(d => d.stroke || 2.2)
+        // You-are-here marker (v1.5.0): amber dot + pulsing ring at
+        // the phone's real position, so satellites read relative to
+        // where Andrew actually is. Empty until location arrives.
+        .pointsData([])
+        .pointLat('lat').pointLng('lng')
+        .pointAltitude(0.012).pointRadius(0.55)
+        .pointColor(() => '#f59e0b')
+        .ringsData([])
+        .ringLat('lat').ringLng('lng')
+        .ringColor(() => t => `rgba(245,158,11,${Math.max(0, 1 - t)})`)
+        .ringMaxRadius(4).ringPropagationSpeed(1.6).ringRepeatPeriod(1400);
 
       // Camera view centered on North America initially
       globe.pointOfView({ lat: 42.88, lng: -85.83, altitude: 2.2 }, 1000);
@@ -764,9 +808,11 @@
       const geometry = new THREE.ConeGeometry(2.0, 5.8, 12);
       const up = new THREE.Vector3(0, 1, 0);
       // Arrows on both halves, all pointing the way the satellite
-      // travels: smaller/dimmer behind it, full-size ahead of it.
+      // travels, all the SAME shade (v1.5.0, Andrew: the line should
+      // be one shade of blue, not dim-behind/bright-ahead). Past
+      // arrows stay a touch smaller; color is identical everywhere.
       const segments = [
-        { coords: trail.past, color: dimTrailColor(color), count: ORBIT_ARROWS_PER_HALF, scale: 0.78 },
+        { coords: trail.past, color: color || '#38bdf8', count: ORBIT_ARROWS_PER_HALF, scale: 0.78 },
         { coords: trail.future, color: color || '#38bdf8', count: ORBIT_ARROWS_PER_HALF, scale: 1.05 }
       ];
       segments.forEach(segment => {
@@ -808,12 +854,13 @@
       globe.controls().autoRotate = false;
       updateRotateUI();
 
-      // Render the centered trail: dim past half + bright future
-      // half, joined at the satellite, with direction arrows on both
+      // Render the centered trail: past half + future half in ONE
+      // shade and width (v1.5.0), joined at the satellite, with
+      // direction arrows on both halves.
       if (s.satrec) {
         const trail = calculateOrbitTrail(s.satrec);
         globe.pathsData([
-          { coords: trail.past, color: dimTrailColor(s.color), stroke: 1.5 },
+          { coords: trail.past, color: s.color, stroke: 2.8 },
           { coords: trail.future, color: s.color, stroke: 2.8 }
         ]);
         drawOrbitArrows(trail, s.color);
@@ -877,6 +924,64 @@
       activeSat = null;
     });
 
+    // ---- Your location (v1.5.0) ------------------------------------
+    // Prompt automatically on open (Andrew Dec 19) so the globe can
+    // show where he ACTUALLY is relative to the satellites. Position
+    // stays on the phone: it only moves the marker/camera here, it is
+    // never sent to the NUC. Denied/unavailable keeps the North
+    // America default view and the pill becomes a retry button.
+    let myLocation = null;
+    let locationWatchId = null;
+    function setLocationPill(text) {
+      const el = document.getElementById('btn-my-location');
+      if (el) el.textContent = text;
+    }
+    function showMyLocation(pos, centerCamera) {
+      myLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      if (globe) {
+        globe.pointsData([myLocation]);
+        globe.ringsData([myLocation]);
+        if (centerCamera) {
+          isAutoRotating = false;
+          globe.controls().autoRotate = false;
+          updateRotateUI();
+          globe.pointOfView(
+            { lat: myLocation.lat, lng: myLocation.lng, altitude: 2.2 }, 1200);
+        }
+      }
+      setLocationPill('📍 You are here — tap to center');
+    }
+    function requestMyLocation(centerCamera) {
+      if (!('geolocation' in navigator)) {
+        setLocationPill('📍 Location not available here');
+        return;
+      }
+      setLocationPill('📍 Finding you…');
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          showMyLocation(pos, centerCamera);
+          // Keep the marker honest if he moves (game -> home, etc.).
+          if (locationWatchId === null) {
+            locationWatchId = navigator.geolocation.watchPosition(
+              p => showMyLocation(p, false),
+              () => {}, { maximumAge: 60000, timeout: 20000 });
+          }
+        },
+        () => setLocationPill('📍 Location off — tap to try again'),
+        { enableHighAccuracy: false, timeout: 15000, maximumAge: 300000 });
+    }
+    document.getElementById('btn-my-location').addEventListener('click', () => {
+      if (myLocation && globe) {
+        isAutoRotating = false;
+        globe.controls().autoRotate = false;
+        updateRotateUI();
+        globe.pointOfView(
+          { lat: myLocation.lat, lng: myLocation.lng, altitude: 2.2 }, 1000);
+      } else {
+        requestMyLocation(true);
+      }
+    });
+
     // Startup: libraries, globe textures, and satellite data load in
     // parallel; the overlay percentage is the weighted sum of those
     // real tasks and reaches 100% only after the globe reports ready
@@ -903,6 +1008,9 @@
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         finishLoading();
         setInterval(updateSatellitePositions, 1000);
+        // Auto-prompt for location once the globe is up (prompting
+        // behind the loading overlay / inert iframe would bury it).
+        requestMyLocation(true);
       } catch (err) {
         console.error('SatTrack failed to load:', err);
         failLoading('Could not finish loading — check your connection and try again. (' +

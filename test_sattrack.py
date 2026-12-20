@@ -54,12 +54,13 @@ check("dense trail sampling, no 2-minute steps",
       "ORBIT_TRAIL_SAMPLES = 720" in html and "stepMins = 2" not in html)
 check("midpoint sample is exactly now, shared by both halves",
       "i === ORBIT_TRAIL_SAMPLES / 2" in html)
-check("past trail dimmer and thinner than future",
-      "dimTrailColor" in html and "stroke: 1.5" in html
-      and "stroke: 2.8" in html and "d.stroke" in html)
-check("trail legend explains been vs going",
-      "trail-legend" in html and "where it's been" in html
-      and "where it's going" in html)
+# v1.5.0 one shade: past/future line + arrows identical color/width
+check("trail one shade both halves",
+      "dimTrailColor" not in html and html.count("color: s.color, stroke: 2.8") == 2
+      and "trail-swatch-past" not in html)
+check("trail legend is one orbit path",
+      "trail-legend" in html and "orbit path" in html
+      and "where it's been" not in html)
 check("orbit direction arrowheads on both halves",
       "drawOrbitArrows" in html and "ConeGeometry" in html
       and "clearOrbitArrows" in html and "trail.past" in html
@@ -78,12 +79,29 @@ check("arrow spacing is 1/12 period, nearest clears the satellite",
       _idx == [30, 90, 150, 210, 270, 330]
       and all(b - a == 60 for a, b in zip(_idx, _idx[1:]))
       and _idx[0] == 30 and _half - 1 - _idx[-1] == 30)
-check("arrows enlarged, past smaller than future",
+check("arrows enlarged, past smaller, same shade both halves",
+      html.count("color: color || '#38bdf8'") == 2 and
       "ConeGeometry(2.0, 5.8, 12)" in html
       and "scale: 0.78" in html and "scale: 1.05" in html)
 check("legend names arrow direction",
       "trail-arrow-glyph" in html and ">direction<" in html
       and "arrowheads show direction of travel" in html)
+# v1.5.0 one loader overall: embedded SatTrack hides its own overlay
+# and reports real progress + 'globe' ready to the Service Launcher
+check("one loader: progress + ready postMessage to launcher",
+      "launcher-service-progress" in html and "launcher-service-ready" in html
+      and "service: 'sat'" in html and "ready: 'globe'" in html)
+check("one loader: own overlay hidden when embedded, shown on failure",
+      "const EMBEDDED = window.parent !== window" in html
+      and "own.style.display = 'none'" in html
+      and "overlay.style.display = 'flex'" in html)
+# v1.5.0 location: auto-prompt after load, you-are-here marker + pill
+check("location auto-prompt on open",
+      "requestMyLocation(true)" in html and "getCurrentPosition" in html
+      and "watchPosition" in html)
+check("you-are-here marker and pill",
+      "btn-my-location" in html and "pointsData([myLocation])" in html
+      and "ringsData([myLocation])" in html and "You are here" in html)
 # Core features untouched
 check("roster present", "btn-open-roster" in html and "roster-modal" in html)
 check("auto-rotate present", "btn-toggle-rotate" in html)
